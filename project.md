@@ -50,26 +50,38 @@
 
 
 
-### fraud_detection_project/
-│
-├── data/
-│   ├── clean.csv
-│   └── engineered_transaction_features.csv
-│
-├── backend/
-│   ├── __init__.py
-│   ├── feature_engineering.py
-│   ├── isolation_forest_model.py
-│   ├── autoencoder_model.py
-│   ├── predict.py
-│   └── utils.py
-│
+# Project Structure
+
+backend/
+├── models/
+│   ├── autoencoder.h5
+│   ├── if_scaler.pkl
+│   ├── isolation_forest.pkl
+│   └── scaler.save
 ├── notebooks/
 │   └── EDA_and_Modeling.ipynb
-│
+├── data/
+│   ├── audit_logs.csv
+│   ├── Clean.csv
+│   ├── engineered_transaction_features.csv
+│   ├── hybrid_decision_output.csv
+│   ├── rule_violations.csv
+│   ├── transaction_features.csv
+│   └── transactionhistory.csv
 ├── tests/
-│   ├── test_feature_engineering.py
-│   └── test_models.py
-│
-├── requirements.txt
-└── README.md
+├── __init__.py
+├── autoencoder_model.py
+├── feature_engineering.py
+├── hybrid_decision.py
+├── isolation_forest_model.py
+├── predict.py
+├── rules_engine.py
+└── utils.py
+
+# Root Files
+├── ProjectBRD.doc
+├── project.md
+└── requirements.txt
+
+
+

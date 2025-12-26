@@ -12,7 +12,6 @@ AE_MODEL_PATH = os.path.join("backend", "models", "autoencoder.h5")
 SCALER_PATH = os.path.join("backend", "models", "scaler.save")
 TRANSACTION_HISTORY_PATH = os.path.join("data", "transactionhistory.csv")
 
-
 # ===================== LOAD MODELS =====================
 def load_models():
     with open(IF_MODEL_PATH, "rb") as f:
@@ -23,48 +22,44 @@ def load_models():
 
     return if_model, ae_model, scaler
 
-
 # ===================== CORE PIPELINE =====================
 def process_transaction(new_txn_df: pd.DataFrame) -> pd.DataFrame:
-    # Load historical engineered data
+    # Load historical feature-engineered data
     df = pd.read_csv(FEATURE_PATH)
 
     # Append new transaction
     df = pd.concat([df, new_txn_df], ignore_index=True)
 
-    # Apply rule engine
+    # Apply upgraded rules engine (velocity, time windows, account memory, audit logs)
     df = evaluate_transactions(df)
 
     # Load models
     if_model, ae_model, scaler = load_models()
 
     # =====================================================
-    # 🔒 CRITICAL FIX — STRICT FEATURE ALIGNMENT
+    # 🔒 STRICT FEATURE ALIGNMENT
     # =====================================================
     expected_features = list(scaler.feature_names_in_)
 
-    # Ensure every expected column exists
     for col in expected_features:
         if col not in df.columns:
             df[col] = 0
 
-    # ✅ ONLY numeric tensors go to models
-    features = df[expected_features]
-    features = features.apply(pd.to_numeric, errors="coerce").fillna(0)
+    features = df[expected_features].apply(pd.to_numeric, errors="coerce").fillna(0)
 
     # =====================================================
     # MODEL SCORING
     # =====================================================
     features_scaled = scaler.transform(features)
 
-    # Isolation Forest (higher = more anomalous)
+    # Isolation Forest (higher = anomaly)
     df["if_score"] = -if_model.decision_function(features_scaled)
 
     # Autoencoder reconstruction error
     recon = ae_model.predict(features_scaled, verbose=0)
     df["ae_score"] = ((features_scaled - recon) ** 2).mean(axis=1)
 
-    # Hybrid decision
+    # Hybrid decision (rules + ML)
     df["hybrid_flag"] = (
         (df["flagged"] == True) |
         (df["if_score"] > df["if_score"].quantile(0.95)) |
@@ -84,7 +79,6 @@ def process_transaction(new_txn_df: pd.DataFrame) -> pd.DataFrame:
     history.to_csv(TRANSACTION_HISTORY_PATH, index=False)
 
     return result
-
 
 # ===================== TEST RUN =====================
 if __name__ == "__main__":

@@ -19,7 +19,7 @@ def engineer_features():
     df['CreateDate'] = pd.to_datetime(df['CreateDate'], errors='coerce')
     df['Amount'] = pd.to_numeric(df['Amount'], errors='coerce').fillna(0)
     
-    # Basic engineered features
+    # ===================== BASIC FEATURES =====================
     df['transaction_amount'] = df['Amount']
     df['flag_amount'] = df['TransferType'].apply(lambda x: 1 if str(x).upper() == 'S' else 0)
     df['transfer_type_encoded'] = df['TransferType'].apply(lambda x: TRANSFER_TYPE_ENCODED.get(str(x).upper(), 0))
@@ -35,35 +35,58 @@ def engineer_features():
     df['is_weekend'] = (df['day_of_week'] >= 5).astype(int)
     df['is_night'] = ((df['hour'] < 6) | (df['hour'] >= 22)).astype(int)
     
-    # Customer + Account level stats
+    # ===================== CUSTOMER/ACCOUNT STATS =====================
     group_cols = ['CustomerId', 'FromAccountNo']
-    stats = df.groupby(group_cols)['transaction_amount'].agg(['mean', 'std', 'max', 'count']).reset_index()
-    stats.columns = group_cols + ['user_avg_amount', 'user_std_amount', 'user_max_amount', 'user_txn_frequency']
-    stats['user_std_amount'] = stats['user_std_amount'].fillna(0)
     
+    stats = df.groupby(group_cols)['transaction_amount'].agg(['mean','std','max','count']).reset_index()
+    stats.columns = group_cols + ['user_avg_amount','user_std_amount','user_max_amount','user_txn_frequency']
+    stats['user_std_amount'] = stats['user_std_amount'].fillna(0)
     df = df.merge(stats, on=group_cols, how='left')
     
     # Derived features
     df['deviation_from_avg'] = abs(df['transaction_amount'] - df['user_avg_amount'])
-    df['amount_to_max_ratio'] = df['transaction_amount'] / df['user_max_amount'].replace(0, 1)
+    df['amount_to_max_ratio'] = df['transaction_amount'] / df['user_max_amount'].replace(0,1)
     df['intl_ratio'] = df.groupby(group_cols)['flag_amount'].transform('mean')
     
-    # Time-based / velocity features
-    df = df.sort_values(group_cols + ['CreateDate'])
-    df['time_since_last'] = df.groupby(group_cols)['CreateDate'].diff().dt.total_seconds().fillna(3600)
-    df['recent_burst'] = (df['time_since_last'] < 300).astype(int)
+    # ===================== VELOCITY & ROLLING FEATURES =====================
+    df = df.sort_values(group_cols + ['CreateDate']).reset_index(drop=True)
     
+    # Last transaction timestamp
+    df['last_txn_time'] = df.groupby(group_cols)['CreateDate'].shift(1)
+    df['time_since_last'] = (df['CreateDate'] - df['last_txn_time']).dt.total_seconds().fillna(3600)
+    
+    # Recent burst indicator
+    df['recent_burst'] = (df['time_since_last'] < 30).astype(int)
+    
+    # Rolling transaction counts
     df.set_index('CreateDate', inplace=True)
-    df['txn_count_30s'] = df.groupby(group_cols)['transaction_amount'].rolling('30s').count().values
-    df['txn_count_10min'] = df.groupby(group_cols)['transaction_amount'].rolling('10min').count().values
-    df['txn_count_1hour'] = df.groupby(group_cols)['transaction_amount'].rolling('1h').count().values
-    df.reset_index(inplace=True)
+    for window, col in [('30s','txn_count_30s'), ('10min','txn_count_10min'), ('1h','txn_count_1hour')]:
+        df[col] = df.groupby(group_cols)['transaction_amount'].rolling(window).count().reset_index(level=[0,1], drop=True)
     
     # Rolling std
     df['rolling_std'] = df.groupby(group_cols)['transaction_amount']\
                           .transform(lambda x: x.rolling(window=min(5, len(x)), min_periods=1).std().fillna(0))
     
-    # Keep only requested columns
+    df.reset_index(inplace=True)
+    
+    # ===================== PER-HOUR & PER-DAY STATS =====================
+    df['date'] = df['CreateDate'].dt.date
+    df['hour_of_day'] = df['CreateDate'].dt.hour
+    
+    hourly_stats = df.groupby(group_cols + ['date','hour_of_day'])['transaction_amount']\
+                     .agg(['sum','count']).reset_index().rename(columns={'sum':'hourly_total','count':'hourly_count'})
+    daily_stats = df.groupby(group_cols + ['date'])['transaction_amount']\
+                    .agg(['sum','count']).reset_index().rename(columns={'sum':'daily_total','count':'daily_count'})
+    
+    df = df.merge(hourly_stats, on=group_cols + ['date','hour_of_day'], how='left')
+    df = df.merge(daily_stats, on=group_cols + ['date'], how='left')
+    
+    # ===================== AUDIT LOG COLUMNS =====================
+    df['applied_window'] = np.nan
+    df['threshold_used'] = np.nan
+    df['flag_reason'] = ''
+    
+    # ===================== FINAL COLUMNS =====================
     requested_columns = [
         'CreateDate', 'CustomerId', 'TransferType', 'FromAccountCurrency', 'FromAccountNo', 'SwiftCode',
         'ReceipentAccount', 'ReceipentName', 'Amount', 'Currency', 'PurposeCode', 'Charges', 'Status',
@@ -71,8 +94,10 @@ def engineer_features():
         'ChargesAmount', 'BenId', 'AccountType', 'BankCountry', 'ChannelId', 'transaction_amount',
         'flag_amount', 'transfer_type_encoded', 'transfer_type_risk', 'channel_encoded', 'hour',
         'day_of_week', 'is_weekend', 'is_night', 'user_avg_amount', 'user_std_amount', 'user_max_amount',
-        'user_txn_frequency', 'deviation_from_avg', 'amount_to_max_ratio', 'intl_ratio', 'txn_count_30s',
-        'txn_count_10min', 'time_since_last', 'txn_count_1hour', 'rolling_std'
+        'user_txn_frequency', 'deviation_from_avg', 'amount_to_max_ratio', 'intl_ratio', 'time_since_last',
+        'recent_burst', 'txn_count_30s', 'txn_count_10min', 'txn_count_1hour', 'rolling_std',
+        'hourly_total','hourly_count','daily_total','daily_count',
+        'last_txn_time','applied_window','threshold_used','flag_reason'
     ]
     
     df_final = df[requested_columns]

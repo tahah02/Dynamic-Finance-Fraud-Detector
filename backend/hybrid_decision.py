@@ -1,47 +1,57 @@
 import os
 import pickle
+import joblib
 import pandas as pd
 from backend.rules_engine import evaluate_transactions
-from sklearn.preprocessing import StandardScaler
+from keras.models import load_model
 
-# Paths
+# ===================== PATHS =====================
 FEATURE_ENGINEERED_PATH = os.path.join("data", "engineered_transaction_features.csv")
-IF_MODEL_PATH = os.path.join("models", "isolation_forest.pkl")
-AE_MODEL_PATH = os.path.join("models", "autoencoder.pkl")
+IF_MODEL_PATH = os.path.join("backend", "models", "isolation_forest.pkl")
+AE_MODEL_PATH = os.path.join("backend", "models", "autoencoder.h5")
+SCALER_PATH = os.path.join("backend", "models", "scaler.save")
+OUTPUT_PATH = os.path.join("data", "hybrid_decision_output.csv")
 
+
+# ===================== LOAD MODELS =====================
 def load_models():
-    # Load Isolation Forest
-    with open(IF_MODEL_PATH, 'rb') as f:
+    # Isolation Forest
+    with open(IF_MODEL_PATH, "rb") as f:
         if_model = pickle.load(f)
 
-    # Load Autoencoder + scaler
-    with open(AE_MODEL_PATH, 'rb') as f:
-        ae_dict = pickle.load(f)
-        ae_model = ae_dict['model']   # Functional model object
-        scaler = ae_dict['scaler']    # StandardScaler object
+    # Autoencoder
+    ae_model = load_model(AE_MODEL_PATH, compile=False)
+
+    # Scaler
+    scaler = joblib.load(SCALER_PATH)
 
     return if_model, ae_model, scaler
 
+
+# ===================== MODEL SCORING =====================
 def get_model_scores(df, if_model, ae_model, scaler):
-    # Select numeric features for models (exclude CustomerId)
-    features = df.select_dtypes(include=['float64', 'int64']).drop(columns=['CustomerId'], errors='ignore')
+    # Ensure features match training columns
+    expected_features = list(scaler.feature_names_in_)
+    for col in expected_features:
+        if col not in df.columns:
+            df[col] = 0
 
-    # Scale features for Autoencoder
+    features = df[expected_features].apply(pd.to_numeric, errors="coerce").fillna(0)
     features_scaled = scaler.transform(features)
-    reconstructions = ae_model.predict(features_scaled)
-    df['ae_score'] = ((features_scaled - reconstructions) ** 2).mean(axis=1)
 
-    # Isolation Forest scores (higher means more anomalous)
-    df['if_score'] = -if_model.decision_function(features)
+    # Isolation Forest (higher = anomaly)
+    df['if_score'] = -if_model.decision_function(features_scaled)
 
     # Autoencoder reconstruction error
-    reconstructions = ae_model.predict(features_scaled)
-    df['ae_score'] = ((features_scaled - reconstructions) ** 2).mean(axis=1)
+    recon = ae_model.predict(features_scaled, verbose=0)
+    df['ae_score'] = ((features_scaled - recon) ** 2).mean(axis=1)
 
     return df
 
-def hybrid_decision(df):
-    # 1. Apply rules engine
+
+# ===================== HYBRID DECISION =====================
+def hybrid_decision(df: pd.DataFrame) -> pd.DataFrame:
+    # 1. Apply upgraded rules engine (velocity, rolling stats, audit logs)
     df = evaluate_transactions(df)
 
     # 2. Load models
@@ -50,7 +60,7 @@ def hybrid_decision(df):
     # 3. Compute model anomaly scores
     df = get_model_scores(df, if_model, ae_model, scaler)
 
-    # 4. Combine rules + ML for recommendation
+    # 4. Combine rules + ML for hybrid recommendation
     df['hybrid_recommendation'] = df.apply(
         lambda row: "User Approval Required"
         if row['flagged']
@@ -62,6 +72,8 @@ def hybrid_decision(df):
 
     return df
 
+
+# ===================== MAIN EXECUTION =====================
 if __name__ == "__main__":
     # Load feature-engineered data
     df = pd.read_csv(FEATURE_ENGINEERED_PATH)
@@ -70,6 +82,5 @@ if __name__ == "__main__":
     df_result = hybrid_decision(df)
 
     # Save results
-    output_path = os.path.join("data", "hybrid_decision_output.csv")
-    df_result.to_csv(output_path, index=False)
-    print(f"Hybrid decision completed and saved as '{output_path}'")
+    df_result.to_csv(OUTPUT_PATH, index=False)
+    print(f"Hybrid decision completed and saved as '{OUTPUT_PATH}'")
