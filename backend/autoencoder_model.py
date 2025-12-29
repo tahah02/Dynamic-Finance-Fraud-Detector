@@ -19,6 +19,9 @@ AE_MODEL_PATH = os.path.join(MODEL_DIR, "autoencoder.h5")  # Use .h5
 df = pd.read_csv(DATA_PATH)
 features = df.select_dtypes(include=['float64', 'int64']).drop(columns=['CustomerId'], errors='ignore')
 
+# Handle NaN values (fill with 0)
+features = features.fillna(0)
+
 # Scale features
 scaler = StandardScaler()
 features_scaled = scaler.fit_transform(features)
