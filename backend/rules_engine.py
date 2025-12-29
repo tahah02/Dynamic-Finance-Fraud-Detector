@@ -22,8 +22,6 @@ def check_rule_violation(txn, stats):
     """Check all rule violations for a single transaction."""
     amount = txn['transaction_amount']
     transfer_type = txn['TransferType']
-    timestamp = pd.to_datetime(txn['CreateDate'])
-    account_id = (txn['CustomerId'], txn['FromAccountNo'])
 
     # Dynamic thresholds
     threshold = calculate_threshold(stats['rolling_avg'], stats['rolling_std'], transfer_type)
@@ -33,9 +31,19 @@ def check_rule_violation(txn, stats):
     if total_spending > threshold:
         violations.append({'rule': 'Threshold Exceeded', 'limit': threshold, 'actual': total_spending})
 
+    # Monthly Limit Exceedance
+    current_month_total = stats.get('current_month_spending', 0) + amount
+    historical_max = stats.get('historical_max_monthly', 0)
+    if historical_max > 0 and current_month_total > historical_max:
+        violations.append({
+            'rule': 'Monthly Limit Exceeded',
+            'limit': historical_max,
+            'actual': current_month_total
+        })
+
     # Velocity checks
-    for window, count in [('30s', stats['txn_count_30s']), 
-                          ('10min', stats['txn_count_10min']), 
+    for window, count in [('30s', stats['txn_count_30s']),
+                          ('10min', stats['txn_count_10min']),
                           ('1hr', stats['txn_count_1hr'])]:
         limit = BURST_LIMIT_30S if window=='30s' else MAX_VELOCITY_LIMIT_10MIN if window=='10min' else MAX_VELOCITY_LIMIT_1HR
         if count > limit:
@@ -47,8 +55,23 @@ def check_rule_violation(txn, stats):
 
     # Statistical deviation
     deviation = abs(amount - stats['rolling_avg'])
-    if deviation > 3 * stats['rolling_std']:
+    if stats['rolling_std'] > 1 and deviation > 3 * stats['rolling_std']:
         violations.append({'rule': 'Statistical Deviation', 'deviation': deviation})
+
+    # Unusual Transaction Type
+    historical_types = stats.get('historical_transfer_types', set())
+    if transfer_type not in historical_types and historical_types:
+        violations.append({
+            'rule': 'Unusual Transaction Type',
+            'type': transfer_type,
+            'historical_types': list(historical_types)
+        })
+
+    # New Beneficiary Check
+    historical_beneficiaries = stats.get('historical_beneficiaries', set())
+    beneficiary = txn.get('BenId')
+    if beneficiary and beneficiary not in historical_beneficiaries and historical_beneficiaries:
+        violations.append({'rule': 'New Beneficiary', 'beneficiary': beneficiary})
 
     return violations
 
@@ -66,15 +89,31 @@ def evaluate_transactions(df):
     for idx, txn in df.iterrows():
         account_id = (txn['CustomerId'], txn['FromAccountNo'])
         now = txn['CreateDate']
+        amount = txn['transaction_amount']
+        transfer_type = txn['TransferType']
+        beneficiary = txn.get('BenId')
 
         # Initialize memory
         if account_id not in account_memory:
             account_memory[account_id] = {
                 'timestamps': [],
-                'amounts': []
+                'amounts': [],
+                'monthly_spending': {},
+                'historical_transfer_types': set(),
+                'historical_beneficiaries': set()
             }
 
         memory = account_memory[account_id]
+
+        # Monthly spending logic
+        current_month_str = now.strftime('%Y-%m')
+
+        historical_monthly_totals = [
+            total for month, total in memory['monthly_spending'].items() if month != current_month_str
+        ]
+        historical_max_monthly = max(historical_monthly_totals) if historical_monthly_totals else 0
+
+        current_month_spending = memory['monthly_spending'].get(current_month_str, 0)
 
         # Update rolling windows
         memory['timestamps'] = [t for t in memory['timestamps'] if t > now - timedelta(hours=1)]
@@ -98,7 +137,11 @@ def evaluate_transactions(df):
             'txn_count_30s': txn_count_30s,
             'txn_count_10min': txn_count_10min,
             'txn_count_1hr': txn_count_1hr,
-            'intl_ratio': txn.get('flag_amount', 0)  # placeholder, can be improved
+            'intl_ratio': txn.get('flag_amount', 0),
+            'historical_max_monthly': historical_max_monthly,
+            'current_month_spending': current_month_spending,
+            'historical_transfer_types': memory['historical_transfer_types'],
+            'historical_beneficiaries': memory['historical_beneficiaries']
         }
 
         # Check violations
@@ -119,7 +162,11 @@ def evaluate_transactions(df):
 
         # Update account memory
         memory['timestamps'].append(now)
-        memory['amounts'].append(txn['transaction_amount'])
+        memory['amounts'].append(amount)
+        memory['monthly_spending'][current_month_str] = current_month_spending + amount
+        memory['historical_transfer_types'].add(transfer_type)
+        if beneficiary:
+            memory['historical_beneficiaries'].add(beneficiary)
 
     df['flagged'] = flagged_list
 
